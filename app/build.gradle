@@ -2,6 +2,9 @@ plugins {
     id 'com.android.application'
 }
 
+// every GitHub build gets a higher number than the last, so a new APK installs over the old one
+def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
 android {
     namespace 'app.drift.ambient'
     compileSdk 34
@@ -11,9 +14,8 @@ android {
         applicationId 'app.drift.ambient'
         minSdk 26
         targetSdk 34
-        // every GitHub build gets a higher number than the last, so a new APK installs over the old one
-        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
-        versionName '1.0.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '0')
+        versionCode runNumber
+        versionName "1.0.${runNumber}"
 
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {
