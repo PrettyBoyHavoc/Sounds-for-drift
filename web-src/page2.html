@@ -95,7 +95,7 @@ html.fslock,html.fslock body{overflow:hidden}
   </div>
 </div>
 <div class="here" id="hereBlock" aria-live="off"><div class="here-layer" id="hereLayer"></div><div class="here-name" id="hereName">Quiet Village</div><div class="here-sub" id="hereSub"></div><div class="here-mix" id="hereMix"></div></div>
-<p class="cap">Drag on the map to walk. The buttons on the map go fullscreen, zoom, and switch between Free look (drag to look around, even while the auto-tour plays) and Lock to audio (the view follows the sound again). Every zone has its own colour and each sub-area inside it a lighter colour of its own. Every zone is its own area and you can only walk between areas through the exits (white arrows) and, between layers, the round stairway icons. A one-way exit, like the well in the village, only goes one way. You hear the zone you are in, and near an exit a little of the zone beyond it; zones you cannot exit into never affect each other, however close they look. A small flash on a sub-area means one of its little sounds just played.</p>
+<p class="cap">Drag on the map to walk. The buttons on the map go fullscreen, zoom, and switch between Free look (drag to look around, even while the auto-tour plays) and Lock to audio (the view follows the sound again). Every zone has its own colour and each sub-area inside it a lighter colour of its own. Every zone is its own area and you can only walk between areas through the exits (white arrows) and, between layers, the trails: each one is half a path on the layer above and half a path on the layer below, and the round icon where the two halves meet is where you change layers. A one-way exit, like the well in the village, only goes one way. You hear the zone you are in, and near an exit a little of the zone beyond it; zones you cannot exit into never affect each other, however close they look. A small flash on a sub-area means one of its little sounds just played.</p>
 </section>
 
 <section aria-label="Playback">
@@ -155,8 +155,8 @@ button:disabled{opacity:.45;cursor:default}
 .lg-in{display:inline-flex;align-items:center;min-height:30px;padding:3px 4px;font-size:12.5px;color:var(--mute);font-style:italic}
 </style>
   <h2>The layers</h2>
-  <canvas id="stack" role="img" aria-label="The three layers stacked: summit on top, surface in the middle, depths at the bottom, joined by stairways between the zones that have one."></canvas>
-  <p class="note" style="margin-top:8px">Top to bottom: the mountain, the open land, then the caves, ruins and deep sea. White lines are the stairways between zones on different layers; the village well is a one-way drop. Tap a layer, or any spot on one, to walk there.</p>
+  <canvas id="stack" role="img" aria-label="The three layers stacked: summit on top, surface in the middle, depths at the bottom, joined by trails between the zones that have one."></canvas>
+  <p class="note" style="margin-top:8px">Top to bottom: the mountain, the open land, then the caves, ruins and deep sea. Each trail between layers is half a path on each layer, and the round icon where the two halves meet is where you change layers; the village well is the one place that is a one-way drop. Tap a layer, or any spot on one, to walk there.</p>
 </section>
 
 <details class="panel" id="keyPanel">
@@ -238,7 +238,7 @@ details.panel[open]>summary{margin-bottom:12px}
       <button id="subdel" type="button" class="danger">Delete this sub-area</button>
     </div>
     <p class="note">The zone character sliders shape the live synth.</p>
-    <p class="note">Zones belong to one layer: the Summit, Surface or Depths. Each zone can have one to three two-way exits (plus any one-way drops), and only zones joined by an exit affect each other; a one-way exit is heard from the side you leave by, not the side you arrive on. With Move by dragging on, the stairway icons can be dragged too. Dragging a zone carries its sub-areas with it. New zones and sub-areas start where you are standing. Changes apply instantly and are kept in this browser.</p>
+    <p class="note">Zones belong to one layer: the Summit, Surface or Depths. Each zone can have one to three two-way exits (plus any one-way drops), and only zones joined by an exit affect each other; a one-way exit is heard from the side you leave by, not the side you arrive on. With Move by dragging on, the village well's stairway icon can be dragged too; a trail's switch point moves with its zones. Dragging a zone carries its sub-areas with it. New zones and sub-areas start where you are standing. Changes apply instantly and are kept in this browser.</p>
   </div>
 </details>
 

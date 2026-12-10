@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 var D = window.DriftEngine, LAD = D.LADDER, TB = D.TIMBRES, PK = D.PKEYS, ACC = D.ACCENTS;
-var W = 3100, H = 1700;
+var W = 5700, H = 5700;
 function $(id) { return document.getElementById(id); }
 function clamp(x, a, b) { return x < a ? a : x > b ? b : x; }
 function lerp(a, b, t) { return a + (b - a) * t; }
@@ -67,6 +67,8 @@ function fixWorld(w) {
     z.x = clamp(+z.x || 0, 0, W); z.y = clamp(+z.y || 0, 0, H);
     z.core = clamp(+z.core || 140, 20, 260); z.r = clamp(+z.r || 250, 60, 400);
     z.rad = clamp(+z.rad || 200, 100, 320);
+    if (z.seed != null) z.seed = clamp(Math.round(+z.seed) || 0, 0, 9999); else delete z.seed;
+    if (z.irr != null) z.irr = clamp(+z.irr, 0, 1.5); if (!(z.irr >= 0)) delete z.irr;
     z.layer = zlayer(z);
     z.color = /^#[0-9a-f]{6}$/i.test(z.color) ? z.color : COLORS[i % COLORS.length];
     z.p = Object.assign({}, D.DEFAULT_P, z.p || {});
@@ -83,6 +85,7 @@ function fixWorld(w) {
     });
     return z;
   });
+  D.fitShapes(w);      // zones that have no shape seed yet get one that keeps them clear of their neighbours
   var zid = {}; w.zones.forEach(function (z) { zid[z.id] = z; });
   var deg = {}, pairs = {};
   delete w.portals; delete w.tunnels;
@@ -93,17 +96,46 @@ function fixWorld(w) {
     pairs[key] = 1; if (!one) { deg[e.a] = (deg[e.a] || 0) + 1; deg[e.b] = (deg[e.b] || 0) + 1; } return true;
   }).map(function (e, i) {
     var A = zid[e.a], B = zid[e.b];
-    e.id = uid(e.id || 'exit' + i); e.name = String(e.name || 'Passage').slice(0, 40); e.w = clamp(+e.w || 120, 60, 260);
+    e.id = uid(e.id || 'exit' + i); e.name = String(e.name || 'Passage').slice(0, 40); e.w = clamp(+e.w || 120, 56, 260);
+    if (e.seed == null && e.w === 120) e.w = D.defaultExitWidth(e.id);      // passages saved before they had a shape: give them their own width
+    if (e.seed != null) e.seed = clamp(Math.round(+e.seed) || 0, 0, 9999); else delete e.seed;
+    if (e.style != null) e.style = clamp(Math.round(+e.style) || 0, 0, 5); else delete e.style;
+    if (e.bend != null) e.bend = clamp(+e.bend, 0, 1.5); if (!(e.bend >= 0)) delete e.bend;
     if (e.oneWay === true) e.oneWay = true; else delete e.oneWay;      // a one-way exit can only be used from zone a to zone b
+    if (e.trail === true && zlayer(A) !== zlayer(B) && e.oneWay !== true) e.trail = true; else delete e.trail;      // a trail is a path between two layers that is only walked, never a teleport; a one-way drop stays a stairway
     if (zlayer(A) !== zlayer(B)) { e.x = clamp(isFinite(+e.x) && e.x != null ? +e.x : (A.x + B.x) / 2, 0, W); e.y = clamp(isFinite(+e.y) && e.y != null ? +e.y : (A.y + B.y) / 2, 0, H); } else { delete e.x; delete e.y; }
     return e;
   });
+  D.fitPaths(w);      // passages with no shape seed yet get one that keeps them clear of other zones and passages (and puts each trail's switch point where its path says)
   return w;
 }
+function isOldDefaultLayout(o) {      // a saved world whose areas still sit exactly where the first layout put them was never rearranged: it moves to the roomier layout
+  D.defaultWorld(); var old = D.oldLayout || {}, n = 0;
+  if (o.zones.length !== 24) return false;
+  return o.zones.every(function (z) { var p = old[z.id]; if (!p) return false; n++; return Math.abs(z.x - p[0]) < 1.5 && Math.abs(z.y - p[1]) < 1.5; }) && n === 24;
+}
+// a world saved before the layer trails existed (every area where the stairway layout put it): the four areas the trails needed room for move, and each stairway between layers becomes a trail; everything else stays as edited
+function isPreTrailLayout(o) {
+  D.defaultWorld(); var pv = D.prevLayout || {};
+  if (o.zones.length !== 24 || (o.exits || []).some(function (e) { return e && e.trail; })) return false;
+  return o.zones.every(function (z) { var p = pv[z.id]; return p && Math.abs(z.x - p[0]) < 1.5 && Math.abs(z.y - p[1]) < 1.5; });
+}
+function upgradeToTrails(o) {
+  var dw = D.defaultWorld(), dz = {}; dw.zones.forEach(function (z) { dz[z.id] = z; });
+  o.zones.forEach(function (z) { var d = dz[z.id]; if (!d) return; var dx = d.x - z.x, dy = d.y - z.y; if (!dx && !dy) return; z.x = d.x; z.y = d.y; (z.subs || []).forEach(function (s) { s.x += dx; s.y += dy; }); });
+  dw.exits.forEach(function (d) {
+    if (!d.trail) return;
+    var k = (o.exits || []).findIndex(function (e) { return e && ((e.a === d.a && e.b === d.b) || (e.a === d.b && e.b === d.a)); });
+    var copy = JSON.parse(JSON.stringify(d)); if (k >= 0) o.exits[k] = copy; else (o.exits = o.exits || []).push(copy);
+  });
+  (o.exits || []).forEach(function (e) { if (e && !e.trail) delete e.seed; });      // every path settles into the new layout
+  return o;
+}
+// a world saved by the short-lived transition-layer version goes back to the example
 function loadWorld() {
   try {
     var raw = localStorage.getItem(LS);
-    if (raw) { var o = JSON.parse(raw); if (o && o.ver === WVER && Array.isArray(o.zones) && o.zones.length) return fixWorld(o); }
+    if (raw) { var o = JSON.parse(raw); if (o && o.ver === WVER && Array.isArray(o.zones) && o.zones.length) { if (isOldDefaultLayout(o) || o.zones.some(function (z) { return z.layer === 'slope' || z.layer === 'descent'; })) return fixWorld(D.defaultWorld()); if (isPreTrailLayout(o)) return fixWorld(upgradeToTrails(o)); return fixWorld(o); } }
   } catch (e) { /* storage unavailable */ }
   return fixWorld(D.defaultWorld());
 }
@@ -191,33 +223,37 @@ function crossExit(e) { var A = zById(e.a), B = zById(e.b); return !!(A && B && 
 function fixExitPos(e) {
   var A = zById(e.a), B = zById(e.b); if (!A || !B) return;
   if (zlayer(A) !== zlayer(B)) { if (e.x == null || e.y == null) { e.x = Math.round((A.x + B.x) / 2); e.y = Math.round((A.y + B.y) / 2); } }
-  else { delete e.x; delete e.y; }
+  else { delete e.x; delete e.y; delete e.trail; }
 }
-// the zone areas have a gently uneven edge, the same for a given zone every time
-var wobC = {};
-function hashStr(s) { var h = 2166136261, i; for (i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0) / 4294967296; }
-function wobPh(z) { return wobC[z.id] || (wobC[z.id] = [hashStr(z.id) * 6.283, hashStr(z.id + 'b') * 6.283, hashStr(z.id + 'c') * 6.283]); }
-function wobAt(ph, a) { return 1 + 0.035 * Math.sin(2 * a + ph[0]) + 0.03 * Math.sin(3 * a + ph[1]) + 0.02 * Math.sin(5 * a + ph[2]); }
-function discSD(z, x, y) { var dx = x - z.x, dy = y - z.y; return zrad(z) * wobAt(wobPh(z), Math.atan2(dy, dx)) - Math.sqrt(dx * dx + dy * dy); }
+// each zone area has its own lumpy outline (the shape comes from the engine, so the sound follows exactly the same edge)
+function zR(z, a) { return D.shapeR(z, a); }
+function zRto(z, x, y) { return D.shapeR(z, Math.atan2(y - z.y, x - z.x)); }
+function discSD(z, x, y) { var dx = x - z.x, dy = y - z.y; return zR(z, Math.atan2(dy, dx)) - Math.sqrt(dx * dx + dy * dy); }
 function segNear(px, py, ax, ay, bx, by) {
   var dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, t = l2 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0, qx = ax + dx * t, qy = ay + dy * t;
   return { d: Math.hypot(px - qx, py - qy), x: qx, y: qy, t: t };
 }
 // passages on one layer: [{e, A, B}]
+// a trail between two layers shows up here once on each layer, for its own half only (s0..s1 is that half's stretch of the path)
 function corrList(layer) {
-  var out = [], k, e, A, B;
-  for (k = 0; k < world.exits.length; k++) { e = world.exits[k]; A = zById(e.a); B = zById(e.b); if (A && B && zlayer(A) === layer && zlayer(B) === layer) out.push({ e: e, A: A, B: B }); }
+  var out = [], k, e, A, B, g, rg;
+  for (k = 0; k < world.exits.length; k++) {
+    e = world.exits[k]; A = zById(e.a); B = zById(e.b); if (!A || !B) continue;
+    if (zlayer(A) === layer && zlayer(B) === layer) out.push({ e: e, A: A, B: B, g: D.exitGeomZ(A, B, e) });
+    else if (e.trail === true && (zlayer(A) === layer || zlayer(B) === layer) && zlayer(A) !== zlayer(B)) { g = D.exitGeomZ(A, B, e); rg = D.trailRange(A, e, g, layer); out.push({ e: e, A: A, B: B, g: g, s0: rg[0], s1: rg[1] }); }
+  }
   return out;
 }
+function corrNear(c, x, y) { return c.s0 == null ? D.pathNear(c.g, x, y) : D.pathNear(c.g, x, y, c.s0, c.s1); }
 function stairsOn(layer) {
-  return world.exits.filter(function (e) { if (e.x == null) return false; var A = zById(e.a), B = zById(e.b); return A && B && (zlayer(A) === layer || zlayer(B) === layer) && zlayer(A) !== zlayer(B); });
+  return world.exits.filter(function (e) { if (e.trail === true) D.exitGeom(world, e); if (e.x == null) return false; var A = zById(e.a), B = zById(e.b); return A && B && (zlayer(A) === layer || zlayer(B) === layer) && zlayer(A) !== zlayer(B); });
 }
 function stairFar(e, layer) { var A = zById(e.a), B = zById(e.b); return zlayer(A) === layer ? B : A; }   // the zone at the other end of a stairway
 // how far inside the walkable ground of a layer a point is (negative = outside)
 function footSD(layer, x, y) {
   var best = -1e4, i, z, s, cl = corrList(layer), q;
   for (i = 0; i < world.zones.length; i++) { z = world.zones[i]; if (zlayer(z) !== layer) continue; s = discSD(z, x, y); if (s > best) best = s; }
-  for (i = 0; i < cl.length; i++) { q = segNear(x, y, cl[i].A.x, cl[i].A.y, cl[i].B.x, cl[i].B.y); s = cl[i].e.w / 2 - q.d; if (s > best) best = s; }
+  for (i = 0; i < cl.length; i++) { q = corrNear(cl[i], x, y); s = D.exitWidthAt(cl[i].g, q.s) / 2 - q.d; if (s > best) best = s; }
   return best;
 }
 function clampToLayer(layer, x, y) {
@@ -227,13 +263,14 @@ function clampToLayer(layer, x, y) {
   for (i = 0; i < world.zones.length; i++) {
     z = world.zones[i]; if (zlayer(z) !== layer) continue;
     dx = x - z.x; dy = y - z.y; d = Math.sqrt(dx * dx + dy * dy); if (d < 1e-6) continue;
-    R = zrad(z) * wobAt(wobPh(z), Math.atan2(dy, dx)) - 2; dd = d - R;
+    R = zR(z, Math.atan2(dy, dx)) - 2; dd = d - R;
     if (dd < bd) { bd = dd; bx = z.x + dx / d * R; by = z.y + dy / d * R; }
   }
   for (i = 0; i < cl.length; i++) {
-    q = segNear(x, y, cl[i].A.x, cl[i].A.y, cl[i].B.x, cl[i].B.y); if (q.d < 1e-6) continue;
-    dd = q.d - (cl[i].e.w / 2 - 2);
-    if (dd < bd) { bd = dd; bx = q.x + (x - q.x) / q.d * (cl[i].e.w / 2 - 2); by = q.y + (y - q.y) / q.d * (cl[i].e.w / 2 - 2); }
+    q = corrNear(cl[i], x, y); if (q.d < 1e-6) continue;
+    var hw = D.exitWidthAt(cl[i].g, q.s) / 2 - 2;
+    dd = q.d - hw;
+    if (dd < bd) { bd = dd; bx = q.x + (x - q.x) / q.d * hw; by = q.y + (y - q.y) / q.d * hw; }
   }
   return { x: clamp(bx, 0, W), y: clamp(by, 0, H) };
 }
@@ -241,7 +278,11 @@ function clampToLayer(layer, x, y) {
 // the zone you are standing in (or nearest to) on a layer
 function ownIdx(x, y, layer) {
   var bi = -1, br = 1e18, i, z, r;
-  for (i = 0; i < world.zones.length; i++) { z = world.zones[i]; if (zlayer(z) !== layer) continue; r = Math.hypot(x - z.x, y - z.y) / zrad(z); if (r < br) { br = r; bi = i; } }
+  for (i = 0; i < world.zones.length; i++) { z = world.zones[i]; if (zlayer(z) !== layer) continue; r = Math.hypot(x - z.x, y - z.y) / zRto(z, x, y); if (r < br) { br = r; bi = i; } }
+  if (br > 1) {      // out on one half of a trail between layers: you count as standing in the zone that half leaves from
+    var cl = corrList(layer), bd = 1e18, c, q, k;
+    for (k = 0; k < cl.length; k++) { c = cl[k]; if (c.s0 == null) continue; q = corrNear(c, x, y); if (q.d < D.exitWidthAt(c.g, q.s) / 2 + 6 && q.d < bd) { bd = q.d; bi = zidx((zlayer(c.A) === layer ? c.A : c.B).id); } }
+  }
   return bi;
 }
 function exitsOf(z) {      // every exit touching a zone; out is false for a one-way exit that only arrives here
@@ -280,7 +321,25 @@ function hopList(s, t) {
   while (c !== s) { out.unshift({ from: P.prev[c], to: c, e: P.prevE[c] }); c = P.prev[c]; }
   return out;
 }
-function gatePt(z, toward, f) { var dx = toward.x - z.x, dy = toward.y - z.y, d = Math.hypot(dx, dy) || 1, R = zrad(z) * f; return { x: z.x + dx / d * R, y: z.y + dy / d * R }; }
+function gatePt(z, toward, f) { var dx = toward.x - z.x, dy = toward.y - z.y, d = Math.hypot(dx, dy) || 1, R = zRto(z, toward.x, toward.y) * f; return { x: z.x + dx / d * R, y: z.y + dy / d * R }; }
+// the way along a passage from zone A to zone B, as waypoints a short step apart (each carries its arc length s along the passage)
+function pathWaypoints(e, A, B) {
+  var g = D.exitGeom(world, e), out = [], s, p, fwd = e.a === A.id;
+  if (!g) return [gatePt(A, B, 0.8), gatePt(B, A, 0.8)];
+  var s0 = Math.max(0, g.sA - 30), s1 = Math.min(g.L, g.L - g.sB + 30);
+  for (s = s0; s < s1; s += 34) { p = D.pathPt(g, s); out.push({ x: p.x, y: p.y, s: s }); }
+  p = D.pathPt(g, s1); out.push({ x: p.x, y: p.y, s: s1 });
+  if (e.trail === true && zlayer(A) !== zlayer(B)) {      // a trail between layers: the switch point sits in the middle of the way, where the two halves meet
+    var k = 0; while (k < out.length && out[k].s < g.sM) k++;
+    out.splice(k, 0, { x: e.x, y: e.y, s: g.sM, stair: e });
+  }
+  if (!fwd) out.reverse();
+  return out;
+}
+function mouthPt(e, z) {         // just inside a zone, at the mouth of one of its passages
+  var g = D.exitGeom(world, e); if (!g) return { x: z.x, y: z.y };
+  var p = D.pathPt(g, e.a === z.id ? Math.max(0, g.sA - 40) : Math.min(g.L, g.L - g.sB + 40)); return { x: p.x, y: p.y };
+}
 // waypoints from where you stand to a spot on a layer: out of the zone by its exit, along the passage, in at the next zone, and so on
 function routeTo(layer, x, y) {
   var s = ownIdx(player.x, player.y, player.layer), t = ownIdx(x, y, layer); if (s < 0 || t < 0) return null;
@@ -288,12 +347,17 @@ function routeTo(layer, x, y) {
   var wp = [], zs = world.zones;
   hops.forEach(function (h) {
     var A = zs[h.from], B = zs[h.to];
-    if (zlayer(A) !== zlayer(B)) wp.push({ x: h.e.x, y: h.e.y, stair: h.e });
-    else { wp.push(gatePt(A, B, 0.8)); wp.push(gatePt(B, A, 0.8)); }
+    if (zlayer(A) !== zlayer(B) && h.e.trail !== true) wp.push({ x: h.e.x, y: h.e.y, stair: h.e });
+    else pathWaypoints(h.e, A, B).forEach(function (p) { wp.push(p); });
   });
-  if (hops.length && zlayer(zs[hops[0].from]) === zlayer(zs[hops[0].to]) && wp.length) {   // already out in the passage: do not walk back to its gate
-    var A0 = zs[hops[0].from], B0 = zs[hops[0].to], q = segNear(player.x, player.y, A0.x, A0.y, B0.x, B0.y);
-    if (Math.hypot(player.x - A0.x, player.y - A0.y) > zrad(A0) * 0.8 && q.d < hops[0].e.w / 2 + 6) wp.shift();
+  if (hops.length && (zlayer(zs[hops[0].from]) === zlayer(zs[hops[0].to]) || hops[0].e.trail === true) && wp.length) {   // already out in the passage: do not walk back to its gate
+    var h0 = hops[0], A0 = zs[h0.from], g0 = D.exitGeom(world, h0.e), tr0 = h0.e.trail === true && zlayer(A0) !== zlayer(zs[h0.to]), rg0 = tr0 && g0 ? D.trailRange(A0, h0.e, g0, player.layer) : null;
+    var q0 = g0 && (rg0 ? D.pathNear(g0, player.x, player.y, rg0[0], rg0[1]) : D.pathNear(g0, player.x, player.y));      // already out in the passage: skip the part of it behind you
+    if (q0 && q0.d < D.exitWidthAt(g0, q0.s) / 2 + 6 && Math.hypot(player.x - A0.x, player.y - A0.y) > zRto(A0, player.x, player.y) * 0.8) {
+      var pw = pathWaypoints(h0.e, A0, zs[h0.to]), fwd = h0.e.a === A0.id, k0 = 0;
+      for (var pi = 0; pi < pw.length; pi++) if (!pw[pi].stair && (fwd ? pw[pi].s < q0.s + 10 : pw[pi].s > q0.s - 10)) k0 = pi + 1;      // a trail's switch point is never skipped: the way on goes through it
+      wp.splice(0, k0);
+    }
   }
   wp.push({ x: x, y: y });
   return { wp: wp, hops: hops };
@@ -323,16 +387,30 @@ function goLayer(layer) {           // to the nearest zone on that layer
 function walkToStair(e, layer) {    // walk to a stairway and take it
   stopTour();
   if (!stairUsable(e, layer)) { status(e.name + ' is one-way: you can drop down it, but not climb back.'); return; }
-  var r = routeTo(layer, e.x, e.y);
-  if (!r) { status('There is no way from here to that stairway.'); return; }
+  var r = e.trail === true && crossExit(e) ? routeToTrailPoint(e, layer) : routeTo(layer, e.x, e.y);
+  if (!r) { status('There is no way from here to that ' + (e.trail ? 'trail' : 'stairway') + '.'); return; }
   r.wp[r.wp.length - 1].stair = e; player.route = r.wp; player.go = true; player.stuck = 0;
-  status('Walking to ' + e.name + '.');
+  status(e.trail ? 'Walking up ' + e.name + ' to where it meets the ' + layerDef(zlayer(stairFar(e, layer))).name.toLowerCase() + ' half.' : 'Walking to ' + e.name + '.');
+}
+function routeToTrailPoint(e, layer) {      // out of the zone on this layer and along this layer's half of the trail, up to where the two halves meet
+  var A = zById(e.a), B = zById(e.b), Zl = zlayer(A) === layer ? A : B, Zo = Zl === A ? B : A;
+  var r = routeTo(layer, Zl.x, Zl.y); if (!r) return null;
+  r.wp.pop();      // the zone centre it ended on
+  var full = pathWaypoints(e, Zl, Zo), k = 0, fwd = e.a === Zl.id;
+  while (k < full.length && !full[k].stair) k++;
+  full = full.slice(0, k + 1);
+  var g = D.exitGeom(world, e), rg = g && D.trailRange(A, e, g, layer), q = rg && D.pathNear(g, player.x, player.y, rg[0], rg[1]);
+  if (q && player.layer === layer && q.d < D.exitWidthAt(g, q.s) / 2 + 6 && Math.hypot(player.x - Zl.x, player.y - Zl.y) > zRto(Zl, player.x, player.y) * 0.8) {      // already out on the half: only the part ahead
+    r.wp = []; full = full.filter(function (w) { return w.stair || (fwd ? w.s > q.s + 10 : w.s < q.s - 10); });
+  }
+  r.wp = r.wp.concat(full);
+  return r;
 }
 function useStair(e) {
   var A = zById(e.a), B = zById(e.b), far = zlayer(A) === player.layer ? B : A, from = layerDef(player.layer), dest = zlayer(far);
   player.layer = dest; player.x = e.x; player.y = e.y; trail.length = 0;
   ripples.push({ x: e.x, y: e.y, t0: performance.now(), dur: 1500, max: 120, c: rgb(layerDef(dest).tint) });
-  setLayerUi(); status('Through ' + e.name + ' from the ' + from.name.toLowerCase() + ' to ' + far.name + ' on the ' + layerDef(dest).name.toLowerCase() + '.');
+  setLayerUi(); status((e.trail ? 'Across ' : 'Through ') + e.name + ' from the ' + from.name.toLowerCase() + ' to ' + far.name + ' on the ' + layerDef(dest).name.toLowerCase() + '.');
 }
 function followRoute(dt) {
   var r = player.route;
@@ -362,21 +440,24 @@ function buildTerrain(layerId) {
   var zs = zonesOn(layerId), n = zs.length, cl = corrList(layerId), nc = cl.length, i, j, q, k;
   var zc = zs.map(function (z) { var c = rgb(z.color); return [c[0] * 0.74, c[1] * 0.74, c[2] * 0.74]; });
   var sc = zs.map(function (z) { return z.subs.map(function (s, si) { return rgb(s.color || subColor(z.color, si)); }); });
-  var ph = zs.map(wobPh), cc = cl.map(function (c) { var a = rgb(c.A.color), b = rgb(c.B.color); return [a, b, Math.hypot(c.A.x - c.B.x, c.A.y - c.B.y)]; });
+  var cbb = cl.map(function (c) { var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, m = c.g.w0 / 2 + 60; c.g.pts.forEach(function (p) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }); return [x0 - m, y0 - m, x1 + m, y1 + m]; });
+  var cc = cl.map(function (c) { var a = rgb(c.A.color), b = rgb(c.B.color); return [a, b, Math.hypot(c.A.x - c.B.x, c.A.y - c.B.y)]; });
   var idx = new Int16Array(TW * TH).fill(-1), sidx = new Int16Array(TW * TH).fill(-1);
   for (j = 0; j < TH; j++) for (i = 0; i < TW; i++) {
     k = j * TW + i;
     var x = (i + 0.5) * CELL, y = (j + 0.5) * CELL, bz = -1, bs = -1e9, dx, dy, d2, R, lim, s;
     for (q = 0; q < n; q++) {
-      dx = x - zs[q].x; dy = y - zs[q].y; d2 = dx * dx + dy * dy; R = zrad(zs[q]); lim = R * 1.1 + 12;
+      dx = x - zs[q].x; dy = y - zs[q].y; d2 = dx * dx + dy * dy; R = zrad(zs[q]); lim = R * 1.5 + 12;
       if (d2 > lim * lim) continue;
-      s = R * wobAt(ph[q], Math.atan2(dy, dx)) - Math.sqrt(d2); if (s > bs) { bs = s; bz = q; }
+      s = zR(zs[q], Math.atan2(dy, dx)) - Math.sqrt(d2); if (s > bs) { bs = s; bz = q; }
     }
     var bc = -1, cs = -1e9, ct = 0, sg;
     for (q = 0; q < nc; q++) {
-      sg = segNear(x, y, cl[q].A.x, cl[q].A.y, cl[q].B.x, cl[q].B.y); s = cl[q].e.w / 2 - sg.d; if (s > cs) { cs = s; bc = q; ct = sg.t; }
+      var bb = cbb[q]; if (x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) continue;
+      sg = corrNear(cl[q], x, y); s = D.exitWidthAt(cl[q].g, sg.s) / 2 - sg.d; if (s > cs) { cs = s; bc = q; ct = clamp(sg.s / cl[q].g.L, 0, 1); }
     }
-    var cov = clamp(Math.max(bs, cs) / 9 + 0.5, 0, 1); if (cov <= 0) continue;
+    var hs = Math.max(0, 32 - Math.abs(bs - cs)) / 32, un = Math.max(bs, cs) + hs * hs * 8;      // a smooth union, so a passage opens into its zone instead of meeting it at a corner
+    var cov = clamp(un / 9 + 0.5, 0, 1); if (cov <= 0) continue;
     var r, gg, bb, nz = 0.5 * vnoise(x / 110, y / 110) + 0.3 * vnoise(x / 45, y / 45) + 0.2 * vnoise(x / 18, y / 18), sh;
     if (bz >= 0 && (bs >= 0 || bs > cs)) {
       idx[k] = bz; var c1 = zc[bz]; r = c1[0]; gg = c1[1]; bb = c1[2];
@@ -570,7 +651,7 @@ cv.addEventListener('pointerdown', function (e) {
     var h = hitThing(p);
     if (h) {
       dragLast = p;
-      if (h.stair) { dragStair = h.stair; return; }
+      if (h.stair) { dragStair = h.stair.trail ? null : h.stair; return; }      // a trail's switch point sits where its two halves meet: it moves with the zones, not by hand
       if (h.sub) { dragSub = h.sub; selId = h.zone.id; subSelId = h.sub.id; } else { dragZone = h.zone; selId = h.zone.id; }
       $('zsel').value = selId; buildSliders(); fillSubSelect(); buildSubEditor();
       return;
@@ -600,7 +681,7 @@ cv.addEventListener('pointermove', function (e) {
     var dx2 = p.x - dragLast.x, dy2 = p.y - dragLast.y; dragLast = p;
     dragZone.x = Math.round(clamp(dragZone.x + dx2, 0, W)); dragZone.y = Math.round(clamp(dragZone.y + dy2, 0, H));
     dragZone.subs.forEach(function (s) { s.x = Math.round(clamp(s.x + dx2, 0, W)); s.y = Math.round(clamp(s.y + dy2, 0, H)); });
-    world.exits.forEach(function (e) { if (e.x != null && (e.a === dragZone.id || e.b === dragZone.id)) { var A = zById(e.a), B = zById(e.b); e.x = Math.round((A.x + B.x) / 2); e.y = Math.round((A.y + B.y) / 2); } });
+    world.exits.forEach(function (e) { if (e.x != null && !e.trail && (e.a === dragZone.id || e.b === dragZone.id)) { var A = zById(e.a), B = zById(e.b); e.x = Math.round((A.x + B.x) / 2); e.y = Math.round((A.y + B.y) / 2); } });
     saveSoon();
   } else userMove(p);
 });
@@ -714,15 +795,17 @@ function sprite(hex, ratio) {
 }
 
 var ZMIN = 300;          // the closest view shows about this much of the map's width
-function fitW() { var r = cv.height > 0 && cv.width > 0 ? cv.width / cv.height : 1.1; return Math.max(W, H * r); }     // wide enough to show the whole map at any window shape
+var PAN_PAD = 900;      // the camera may go this far past the edge of the map, so even fully zoomed out you can still pan around
+function fitW() { var r = cv.height > 0 && cv.width > 0 ? cv.width / cv.height : 1.1; return Math.max(W, H * r) * 1.12; }     // wide enough to show the whole map at any window shape
 function zoomW(s) { var f = fitW(); return f * Math.pow(ZMIN / f, clamp(s, 0, 1)); }
 function zoomS(w) { var f = fitW(); return clamp(Math.log(w / f) / Math.log(ZMIN / f), 0, 1); }
 function updateCam(dt) {
   view.w += (zoomW(view.s) - view.w) * (1 - Math.exp(-dt / 0.14));
   var vh = view.w * (cv.height / Math.max(1, cv.width)), hw = view.w / 2, hh = vh / 2;
   if (!view.free) { var kc = 1 - Math.exp(-dt / 0.3); cam.x += (player.x - cam.x) * kc; cam.y += (player.y - cam.y) * kc; }     // locked: the camera glides after the audio point
-  if (view.w >= W) cam.x = W / 2; else cam.x = clamp(cam.x, hw, W - hw);
-  if (vh >= H) cam.y = H / 2; else cam.y = clamp(cam.y, hh, H - hh);
+  var pad = view.free ? PAN_PAD : 0;      // free look may go past the edge of the map; following the audio point keeps the map framed
+  if (view.w >= W + 2 * pad) cam.x = W / 2; else cam.x = clamp(cam.x, hw - pad, W - hw + pad);
+  if (vh >= H + 2 * pad) cam.y = H / 2; else cam.y = clamp(cam.y, hh - pad, H - hh + pad);
 }
 
 function draw(now) {
@@ -780,7 +863,7 @@ function draw(now) {
   zs.forEach(function (z, zi) {
     if (!vis(z.x, z.y, 120 * dpr)) return;
     var c = rgb(z.color), zx = X(z.x), zy = Y(z.y), sel = z.id === selId;
-    if (sel) { cx.setLineDash([4 * dpr, 5 * dpr]); cx.strokeStyle = 'rgba(240,244,255,0.7)'; cx.lineWidth = 1.4 * dpr; cx.beginPath(); cx.arc(zx, zy, zrad(z) * sc, 0, 6.2832); cx.stroke(); cx.setLineDash([]); }
+    if (sel) { cx.setLineDash([4 * dpr, 5 * dpr]); cx.strokeStyle = 'rgba(240,244,255,0.7)'; cx.lineWidth = 1.4 * dpr; cx.beginPath(); for (var ai = 0; ai <= 72; ai++) { var aa = ai / 72 * 6.2832, rr = zR(z, aa) * sc; if (ai) cx.lineTo(zx + Math.cos(aa) * rr, zy + Math.sin(aa) * rr); else cx.moveTo(zx + rr, zy); } cx.closePath(); cx.stroke(); cx.setLineDash([]); }
     cx.fillStyle = '#fff'; cx.strokeStyle = 'rgba(5,8,15,0.8)'; cx.lineWidth = 1.4 * dpr; cx.beginPath(); cx.arc(zx, zy, (editDrag ? 5.5 : 3.8) * dpr, 0, 6.2832); cx.fill(); cx.stroke();
     var above = -11 * dpr, below = zf * 0.95 + 5 * dpr, ly = zy + (zoom > 0.5 && zi % 2 ? below : above);
     var tw = cx.measureText(z.name).width, lx = Math.max(tw / 2 + 4 * dpr, Math.min(CW - tw / 2 - 4 * dpr, zx));    // keep the name on the canvas
@@ -807,20 +890,23 @@ function draw(now) {
     cx.globalAlpha = 1;
   }
   corrList(lay).forEach(function (c) {
-    var ga = gatePt(c.A, c.B, 0.97), gb = gatePt(c.B, c.A, 0.97);
-    if (!vis((ga.x + gb.x) / 2, (ga.y + gb.y) / 2, (Math.hypot(ga.x - gb.x, ga.y - gb.y) / 2 + 60) * sc)) return;
-    var a1 = gatePt(c.A, c.B, 0.9), b1 = gatePt(c.B, c.A, 0.9);
+    var g = c.g, ga = D.pathPt(g, g.sA), gb = D.pathPt(g, g.L - g.sB), half = c.s0 != null;
+    var a0 = half ? Math.max(c.s0, g.sA) : g.sA, a1 = half ? Math.min(c.s1, g.L - g.sB) : g.L - g.sB, atA = a0 === g.sA, atB = a1 === g.L - g.sB, mid = D.pathPt(g, (a0 + a1) / 2);      // a trail's half runs from its zone's mouth to the switch point
+    if (!vis(mid.x, mid.y, ((a1 - a0) / 2 + 80) * sc)) return;
     cx.setLineDash([3 * dpr, 8 * dpr]); cx.strokeStyle = 'rgba(255,255,255,0.3)'; cx.lineWidth = 1.2 * dpr;
-    cx.beginPath(); cx.moveTo(X(a1.x), Y(a1.y)); cx.lineTo(X(b1.x), Y(b1.y)); cx.stroke(); cx.setLineDash([]);
-    [[ga, c.B, c.A], [gb, c.A, c.B]].forEach(function (g3, gi) {
-      if (c.e.oneWay && gi === 1) return;      // a one-way passage only has an arrow where you leave     // an arrow at each end, pointing out of the zone it belongs to
-      var ang = Math.atan2(g3[1].y - g3[2].y, g3[1].x - g3[2].x), qx = X(g3[0].x), qy = Y(g3[0].y), s6 = 6 * dpr;
+    cx.beginPath(); var s0 = a0 + (atA ? 8 : 0), s1 = a1 - (atB ? 8 : 0), ss, pp;
+    for (ss = s0; ss <= s1; ss += 14) { pp = D.pathPt(g, ss); if (ss === s0) cx.moveTo(X(pp.x), Y(pp.y)); else cx.lineTo(X(pp.x), Y(pp.y)); }
+    pp = D.pathPt(g, Math.max(s0, s1)); cx.lineTo(X(pp.x), Y(pp.y)); cx.stroke(); cx.setLineDash([]);
+    [[ga, 1], [gb, -1]].forEach(function (g3, gi) {
+      if (gi === 0 ? !atA : !atB) return;      // the end of a trail half that is not at a zone is the switch point, which has its own icon
+      if (c.e.oneWay && gi === 1) return;      // a one-way passage only has an arrow where you leave: an arrow at each end, pointing out of the zone it belongs to
+      var ang = Math.atan2(g3[0].ty * g3[1], g3[0].tx * g3[1]), qx = X(g3[0].x), qy = Y(g3[0].y), s6 = 6 * dpr;
       cx.beginPath(); cx.moveTo(qx + Math.cos(ang) * s6, qy + Math.sin(ang) * s6);
       cx.lineTo(qx + Math.cos(ang + 2.4) * s6, qy + Math.sin(ang + 2.4) * s6); cx.lineTo(qx + Math.cos(ang - 2.4) * s6, qy + Math.sin(ang - 2.4) * s6);
       cx.closePath(); cx.fillStyle = 'rgba(255,255,255,0.82)'; cx.strokeStyle = 'rgba(5,8,15,0.8)'; cx.lineWidth = 1.2 * dpr; cx.fill(); cx.stroke();
     });
-    var mx = (ga.x + gb.x) / 2, my = (ga.y + gb.y) / 2;
-    if (subLabel > 0.02) {
+    var mx = mid.x, my = mid.y;
+    if (subLabel > 0.02 && !half) {      // a trail half is named at its switch point
       cx.font = 'italic ' + Math.round(12 * dpr) + 'px "Instrument Serif", Georgia, serif'; cx.textAlign = 'center'; cx.globalAlpha = subLabel;
       cx.strokeStyle = 'rgba(5,8,15,0.85)'; cx.lineWidth = 3 * dpr; cx.strokeText(c.e.name, X(mx), Y(my) - 9 * dpr); cx.fillStyle = 'rgba(255,255,255,0.88)'; cx.fillText(c.e.name, X(mx), Y(my) - 9 * dpr); cx.globalAlpha = 1;
     }
@@ -971,7 +1057,7 @@ function buildLegend() {
           }
           var cross = crossExit(o.e), dl = layerDef(zlayer(o.z)), up = layerIdx(dl.id) < layerIdx(L.id);
           pr.appendChild(swatchBtn(cross ? dl.tint : o.z.color, '→ ' + o.z.name + (cross ? (up ? ' ▲' : ' ▼') : '') + (o.e.oneWay ? ' (one-way)' : ''), 'stair', function () {
-            if (cross) walkToStair(o.e, L.id); else { var g = gatePt(z, o.z, 0.8); goTo(L.id, g.x, g.y); }
+            if (cross) walkToStair(o.e, L.id); else { var g = mouthPt(o.e, z); goTo(L.id, g.x, g.y); }
           }));
         });
         row.appendChild(pr);
@@ -1207,6 +1293,10 @@ function buildSliders() {
   TB.forEach(function (k) { box.appendChild(slider(TLAB[k], 0, 1, 0.01, z.timbre[k] || 0, function (v) { z.timbre[k] = v; saveSoon(); }, pct)); });
   box.appendChild(subhead('Area on the map'));
   box.appendChild(slider('Area size', 100, 320, 1, zrad(z), function (v) { z.rad = v; saveSoon(); }, String));
+  box.appendChild(slider('How irregular the edge is', 0, 1.5, 0.05, z.irr == null ? 1 : z.irr, function (v) { z.irr = v; saveSoon(); }, function (v) { return v < 0.05 ? 'round' : Math.round(v * 100) + '%'; }));
+  var rs = document.createElement('button'); rs.type = 'button'; rs.className = 'small'; rs.textContent = 'Reshape this area';
+  rs.onclick = function () { z.seed = ((z.seed | 0) + 1) % 10000; saveSoon(); };
+  var rw = document.createElement('div'); rw.className = 'row'; rw.appendChild(rs); box.appendChild(rw);
   buildExits(z, box);
 }
 function buildExits(z, box) {
@@ -1215,10 +1305,29 @@ function buildExits(z, box) {
   xs.forEach(function (o) {
     var card = document.createElement('div'), head = document.createElement('div'); card.className = 'acc'; head.className = 'acc-h';
     var t = document.createElement('span'); t.className = 'note'; t.style.margin = '0';
-    t.textContent = (o.out ? '→ ' : '← ') + o.z.name + ' · ' + o.e.name + (crossExit(o.e) ? ' (stairway)' : '') + (o.e.oneWay ? (o.out ? ' (one-way)' : ' (one-way, arrives here)') : '');
+    t.textContent = (o.out ? '→ ' : '← ') + o.z.name + ' · ' + o.e.name + (crossExit(o.e) ? (o.e.trail ? ' (trail between layers)' : ' (stairway)') : '') + (o.e.oneWay ? (o.out ? ' (one-way)' : ' (one-way, arrives here)') : '');
     var rm = document.createElement('button'); rm.type = 'button'; rm.className = 'danger small'; rm.textContent = 'Remove';
     rm.addEventListener('click', function () { world.exits.splice(world.exits.indexOf(o.e), 1); tour.stops = []; player.route = null; player.go = false; saveSoon(); buildSliders(); status('Closed the way between ' + z.name + ' and ' + o.z.name + '. They no longer affect each other.'); });
     head.appendChild(t); head.appendChild(rm); card.appendChild(head); box.appendChild(card);
+    if (!crossExit(o.e) || o.e.trail) {      // a passage on one layer, or a trail between two, has a shape of its own; a stairway is just a spot
+      var ee = o.e;
+      card.appendChild(slider('Width', 56, 260, 2, ee.w, function (v) { ee.w = v; saveSoon(); }, String));
+      card.appendChild(slider('How much it winds', 0, 1.5, 0.05, ee.bend == null ? 1 : ee.bend, function (v) { ee.bend = v; saveSoon(); }, function (v) { return v < 0.05 ? 'straight' : Math.round(v * 100) + '%'; }));
+      var rp = document.createElement('button'); rp.type = 'button'; rp.className = 'small'; rp.textContent = 'Reshape this passage';
+      rp.addEventListener('click', function () { ee.seed = ((ee.seed | 0) + 1) % 10000; saveSoon(); });
+      var rr = document.createElement('div'); rr.className = 'row'; rr.appendChild(rp); card.appendChild(rr);
+    }
+    if (crossExit(o.e) && !o.e.oneWay && o.out) {      // between two layers a two-way exit is either a trail (half a path on each layer, meeting at the switch point) or a plain stairway
+      var tg = document.createElement('button'), te = o.e; tg.type = 'button'; tg.className = 'small';
+      tg.textContent = te.trail ? 'Make it a plain stairway' : 'Make it a trail between the layers';
+      tg.addEventListener('click', function () {
+        if (te.trail) { delete te.trail; delete te.seed; te.x = Math.round((zById(te.a).x + zById(te.b).x) / 2); te.y = Math.round((zById(te.a).y + zById(te.b).y) / 2); }
+        else { te.trail = true; delete te.seed; if (te.w === 120) te.w = D.defaultExitWidth(te.id); }
+        D.fitPaths(world); tour.stops = []; player.route = null; player.go = false; saveSoon(); buildSliders();
+        status(te.trail ? te.name + ' is now a trail: a half on each layer, meeting where you change layers.' : te.name + ' is now a plain stairway.');
+      });
+      var tr2 = document.createElement('div'); tr2.className = 'row'; tr2.appendChild(tg); card.appendChild(tr2);
+    }
   });
   var linked = {}; xs.forEach(function (o) { linked[o.z.id] = 1; });
   var p = document.createElement('p'); p.className = 'note';
@@ -1234,8 +1343,8 @@ function buildExits(z, box) {
     var o = zById(sel.value); if (!o) return;
     var one = kind.value === 'one';
     if (!one && (twoWayCount(z) >= 3 || twoWayCount(o) >= 3)) { status((twoWayCount(z) >= 3 ? z.name : o.name) + ' already has its three two-way exits. Remove one first, or make this a one-way exit.'); return; }
-    var e = { id: 'x' + Date.now().toString(36), name: 'Path to ' + o.name, a: z.id, b: o.id, w: 120 }; if (one) e.oneWay = true; fixExitPos(e);
-    world.exits.push(e); tour.stops = []; saveSoon(); buildSliders();
+    var e = { id: 'x' + Date.now().toString(36), name: 'Path to ' + o.name, a: z.id, b: o.id, w: 120 }; if (one) e.oneWay = true; else if (zlayer(z) !== zlayer(o)) { e.trail = true; e.w = D.defaultExitWidth(e.id); } fixExitPos(e);      // a two-way way between layers is a trail by default: only a one-way drop is a stairway
+    world.exits.push(e); D.fitPaths(world); tour.stops = []; saveSoon(); buildSliders();
     status(z.name + ' and ' + o.name + ' are now joined' + (one ? ' one-way: you can go from ' + z.name + ' to ' + o.name + ', not back' : '') + '. Drag them so the passage does not cross another zone.');
   });
   row.appendChild(sel); row.appendChild(kind); row.appendChild(add); box.appendChild(row);

@@ -64,6 +64,187 @@ function makeCtx(AC, rate) {
 }
 function layerOf(z) { return z.layer || 'surface'; }
 function zrad(z) { return z.rad || 200; }
+// Each area has its own lumpy outline: its size (rad) times a smooth bumpy factor that depends on the direction from its centre.
+// The bumps come from the area's id and its `seed` (the editor's "Reshape" button changes the seed); `irr` scales how uneven it is.
+function hashStr(s) { var h = 2166136261, i; for (i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return (h >>> 0) / 4294967296; }
+var SHAPE_PH = {};
+function shapeAt(z, a) {
+  var k = z.id + '|' + ((z.seed | 0)), ph = SHAPE_PH[k], i;
+  if (!ph) { ph = SHAPE_PH[k] = []; for (i = 0; i < 6; i++) ph.push(hashStr(k + '#' + i) * 6.2832); }
+  var irr = z.irr == null ? 1 : z.irr;
+  var s = 0.20 * Math.sin(2 * a + ph[0]) + 0.15 * Math.sin(3 * a + ph[1]) + 0.10 * Math.sin(4 * a + ph[2]) + 0.07 * Math.sin(5 * a + ph[3]) + 0.05 * Math.sin(7 * a + ph[4]) + 0.035 * Math.sin(9 * a + ph[5]);
+  return Math.max(0.5, Math.min(1.5, 1 + irr * s));
+}
+function zR(z, a) { return zrad(z) * shapeAt(z, a); }                 // how far the edge is from the centre in direction a (radians)
+function zRto(z, x, y) { return zR(z, Math.atan2(y - z.y, x - z.x)); }  // ...in the direction of a point
+// how far apart the outlines of two areas are (negative = they overlap by that much), sampled around the edge of each
+function shapeGap(A, B) {
+  var best = 1e9, i, a, px, py, d;
+  for (i = 0; i < 48; i++) {
+    a = i / 48 * 6.2832; px = A.x + Math.cos(a) * zR(A, a); py = A.y + Math.sin(a) * zR(A, a);
+    d = Math.hypot(px - B.x, py - B.y) - zRto(B, px, py); if (d < best) best = d;
+    a = i / 48 * 6.2832; px = B.x + Math.cos(a) * zR(B, a); py = B.y + Math.sin(a) * zR(B, a);
+    d = Math.hypot(px - A.x, py - A.y) - zRto(A, px, py); if (d < best) best = d;
+  }
+  return best;
+}
+// Picks a seed for each area that has none, so that areas on the same layer keep clear of each other (at least GAP apart where possible).
+var SHAPE_GAP = 26;
+DriftEngine.fitShapes = function (world, force) {
+  var zs = world.zones, pass, i, j, s, bestS, bestP, pen, z, o;
+  function penalty(zi) {
+    var p = 0, A = zs[zi];
+    for (var q = 0; q < zs.length; q++) { if (q === zi) continue; o = zs[q]; if (layerOf(o) !== layerOf(A)) continue; var dd = Math.hypot(o.x - A.x, o.y - A.y); if (dd > zrad(A) * 1.6 + zrad(o) * 1.6) continue; var g = shapeGap(A, o); if (g < SHAPE_GAP) p += (SHAPE_GAP - g) * (SHAPE_GAP - g); }
+    (world.exits || []).forEach(function (x) {      // a stairway has to stay well inside the outline of both areas it joins
+      if (x.x == null || (x.a !== A.id && x.b !== A.id)) return;
+      var m = zRto(A, x.x, x.y) - Math.hypot(x.x - A.x, x.y - A.y); if (m < 40) p += (40 - m) * (40 - m) * 2;
+    });
+    return p;
+  }
+  for (i = 0; i < zs.length; i++) if (force || zs[i].seed == null) zs[i].seed = 0, zs[i]._fit = true;
+  for (pass = 0; pass < 2; pass++) for (i = 0; i < zs.length; i++) {
+    z = zs[i]; if (!z._fit) continue;
+    bestS = z.seed; bestP = 1e18;
+    for (s = 0; s < 40; s++) { z.seed = s; pen = penalty(i) + s * 0.01; if (pen < bestP) { bestP = pen; bestS = s; } }
+    z.seed = bestS;
+  }
+  for (i = 0; i < zs.length; i++) delete zs[i]._fit;
+  return world;
+};
+DriftEngine.shapeAt = shapeAt; DriftEngine.shapeR = zR; DriftEngine.shapeGap = shapeGap;
+
+// ---------------------------------------------------------------- passages
+// A passage between two zones on one layer is a path from the centre of one to the centre of the other. Its style (straight, bowed, S-bend,
+// wiggle or switchback) comes from the exit's id and its `seed`; `bend` scales how far it wanders (0 = straight) and `w` is how wide it is.
+// The mouths flare out where the passage meets a zone, so it opens into the area instead of ending at its edge.
+var FLARE_LEN = 110, FLARE_ADD = 55;
+function catmull(P, step) {
+  var out = [], i, j, p0, p1, p2, p3, n, t, t2, t3;
+  for (i = 0; i < P.length - 1; i++) {
+    p0 = P[Math.max(0, i - 1)]; p1 = P[i]; p2 = P[i + 1]; p3 = P[Math.min(P.length - 1, i + 2)];
+    n = Math.max(2, Math.ceil(Math.hypot(p2.x - p1.x, p2.y - p1.y) / step));
+    for (j = 0; j < n; j++) {
+      t = j / n; t2 = t * t; t3 = t2 * t;
+      out.push({
+        x: 0.5 * (2 * p1.x + (p2.x - p0.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (3 * p1.x - p0.x - 3 * p2.x + p3.x) * t3),
+        y: 0.5 * (2 * p1.y + (p2.y - p0.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (3 * p1.y - p0.y - 3 * p2.y + p3.y) * t3)
+      });
+    }
+  }
+  out.push({ x: P[P.length - 1].x, y: P[P.length - 1].y });
+  return out;
+}
+function exitKey(A, B, e) { return [A.x, A.y, zrad(A), A.seed | 0, A.irr == null ? 1 : A.irr, B.x, B.y, zrad(B), B.seed | 0, B.irr == null ? 1 : B.irr, e.seed | 0, e.bend == null ? 1 : e.bend, e.w || 120, e.style == null ? -1 : e.style]; }
+function exitGeom(A, B, e) {
+  var key = exitKey(A, B, e), g = e._g, i;
+  if (g) { for (i = 0; i < key.length; i++) if (g.key[i] !== key[i]) { g = null; break; } if (g) { if (e.trail) { var mp0 = pathPt(g, g.sM); e.x = Math.round(mp0.x); e.y = Math.round(mp0.y); } return g; } }
+  var dx = B.x - A.x, dy = B.y - A.y, L0 = Math.hypot(dx, dy) || 1, ux = dx / L0, uy = dy / L0, nx = -uy, ny = ux;
+  var id = e.id + '|' + (e.seed | 0), h = hashStr(id + 's'), h2 = hashStr(id + 'd'), h3 = hashStr(id + 'm'), bend = e.bend == null ? 1 : e.bend, w0 = e.w || 120;
+  var sg = h2 < 0.5 ? -1 : 1, mag = 0.75 + 0.5 * h3, st = e.style != null ? Math.max(0, Math.min(5, e.style | 0)) : Math.floor(hashStr(e.id + '|style') * 6), ctl = [];      // which kind of path it is belongs to the passage; the seed only changes which way it leans and how far
+  if (st === 5 && 0.3 * L0 < w0 + 130) st = 3;                       // not enough room for a switchback
+  if (bend > 0.02) {
+    if (st === 1 || st === 2) ctl = [[0.5, sg * 0.17 * L0 * mag]];
+    else if (st === 3) ctl = [[0.27, sg * 0.12 * L0 * mag], [0.73, -sg * 0.12 * L0 * mag]];
+    else if (st === 4) ctl = [[0.18, sg * 0.07 * L0 * mag], [0.5, -sg * 0.07 * L0 * mag], [0.82, sg * 0.07 * L0 * mag]];
+    else if (st === 5) {      // hairpins packed into the open ground between the two areas: back and forth across the way, a little further along each time
+      var rA = zRto(A, B.x, B.y), rB = zRto(B, A.x, A.y), span = Math.max(1, L0 - rA - rB), n = Math.max(2, Math.min(7, Math.floor(span / (w0 + 130)))), sp = span / n, a = 0.55 * sp * (0.9 + 0.2 * h3), k;
+      for (k = 0; k < n; k++) ctl.push([(rA + (k + 0.5) * sp) / L0, (k % 2 ? -sg : sg) * a]);
+    }
+  }
+  var P = [{ x: A.x, y: A.y }];
+  ctl.forEach(function (c) { P.push({ x: A.x + ux * L0 * c[0] + nx * c[1] * bend, y: A.y + uy * L0 * c[0] + ny * c[1] * bend }); });
+  P.push({ x: B.x, y: B.y });
+  var pts = catmull(P, 12), s = 0;
+  pts[0].s = 0; for (i = 1; i < pts.length; i++) { s += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y); pts[i].s = s; }
+  var L = s, sA = L * 0.3, sB = L * 0.3, p;
+  for (i = 0; i < pts.length; i++) { p = pts[i]; if (Math.hypot(p.x - A.x, p.y - A.y) >= zRto(A, p.x, p.y)) { sA = p.s; break; } }
+  for (i = pts.length - 1; i >= 0; i--) { p = pts[i]; if (Math.hypot(p.x - B.x, p.y - B.y) >= zRto(B, p.x, p.y)) { sB = L - p.s; break; } }
+  g = { key: key, pts: pts, L: L, sA: sA, sB: sB, w0: w0, style: st, straight: L0, sM: (sA + L - sB) / 2 };      // sM: the middle of the open ground between the two zones
+  if (e.trail) { var mp = pathPt(g, g.sM); e.x = Math.round(mp.x); e.y = Math.round(mp.y); }      // a trail between layers: its two halves meet here, and this is where you pass from one layer to the other
+  Object.defineProperty(e, '_g', { value: g, writable: true, enumerable: false, configurable: true });    // cached on the exit, never saved
+  return g;
+}
+function trailRange(A, e, g, layer) {      // the part of a trail that lies on this layer: the half from the zone on this layer up to where the halves meet
+  return layerOf(A) === layer ? [0, g.sM] : [g.sM, g.L];
+}
+function exitWidthAt(g, s) {
+  var fa = Math.max(0, Math.min(1, 1 - (s - g.sA) / FLARE_LEN)), fb = Math.max(0, Math.min(1, 1 - ((g.L - g.sB) - s) / FLARE_LEN)), f = Math.max(fa, fb);
+  return g.w0 + FLARE_ADD * f * f;
+}
+function pathNear(g, x, y, r0, r1) {      // r0, r1 (optional): only look at the part of the path between those arc lengths
+  var p = g.pts, n = p.length, best = 1e18, bx = 0, by = 0, bs = 0, i, ax, ay, vx, vy, l2, t, qx, qy, d2, ranged = r0 != null, t0, t1, sl;
+  for (i = 0; i < n - 1; i++) {
+    if (ranged && (p[i + 1].s < r0 || p[i].s > r1)) continue;
+    ax = p[i].x; ay = p[i].y; vx = p[i + 1].x - ax; vy = p[i + 1].y - ay; l2 = vx * vx + vy * vy;
+    t = l2 > 0 ? ((x - ax) * vx + (y - ay) * vy) / l2 : 0; t = t < 0 ? 0 : t > 1 ? 1 : t;
+    if (ranged) { sl = p[i + 1].s - p[i].s; if (sl > 0) { t0 = (r0 - p[i].s) / sl; t1 = (r1 - p[i].s) / sl; if (t < t0) t = Math.max(0, t0); if (t > t1) t = Math.min(1, t1); } }
+    qx = ax + vx * t; qy = ay + vy * t; d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+    if (d2 < best) { best = d2; bx = qx; by = qy; bs = p[i].s + t * (p[i + 1].s - p[i].s); }
+  }
+  return { d: Math.sqrt(best), x: bx, y: by, s: bs };
+}
+function pathPt(g, s) {         // the point at arc length s along the path, and which way it is heading
+  var p = g.pts, lo = 0, hi = p.length - 1, m, t, a, b;
+  s = Math.max(0, Math.min(g.L, s));
+  while (hi - lo > 1) { m = (lo + hi) >> 1; if (p[m].s <= s) lo = m; else hi = m; }
+  a = p[lo]; b = p[hi]; t = b.s > a.s ? (s - a.s) / (b.s - a.s) : 0;
+  var dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+  return { x: a.x + dx * t, y: a.y + dy * t, tx: dx / d, ty: dy / d };
+}
+// Picks a seed for each passage that has none, so that it keeps clear of the zones it does not join and of other passages.
+var WORLD_W = 5700, WORLD_H = 5700;
+DriftEngine.fitPaths = function (world, force) {
+  var zs = world.zones, ex = world.exits || [], byId = {}, pass, k, s, e, A, B;
+  zs.forEach(function (z) { byId[z.id] = z; });
+  function same(f) { var a = byId[f.a], b = byId[f.b]; return a && b && layerOf(a) === layerOf(b); }
+  function fits(f) { return same(f) || (f.trail && byId[f.a] && byId[f.b]); }
+  function penalty(e) {
+    var A = byId[e.a], B = byId[e.b], g = exitGeom(A, B, e), pen = 0, sgt, p, q, i, O, hw, f, gf, m, dc;
+    for (sgt = g.sA; sgt <= g.L - g.sB; sgt += 16) {
+      p = pathPt(g, sgt); hw = exitWidthAt(g, sgt) / 2;
+      if (p.x < hw + 25 || p.x > WORLD_W - hw - 25 || p.y < hw + 25 || p.y > WORLD_H - hw - 25) pen += 4000;
+      for (var s2 = sgt + 100; s2 <= g.L - g.sB; s2 += 16) {      // a passage folding back near itself would make the nearest point jump between folds
+        q = pathPt(g, s2); m = hw + exitWidthAt(g, s2) / 2 + 100 - Math.hypot(p.x - q.x, p.y - q.y); if (m > 0) pen += m * m * 3;
+      }
+      var lyr = layerOf(A) === layerOf(B) || sgt <= g.sM ? layerOf(A) : layerOf(B);      // a trail between layers is on the first zone's layer for its first half and the other's for the second
+      for (i = 0; i < zs.length; i++) {
+        O = zs[i]; if (O === A || O === B || layerOf(O) !== lyr) continue;
+        m = zRto(O, p.x, p.y) + hw + 18 - Math.hypot(p.x - O.x, p.y - O.y); if (m > 0) pen += m * m;
+      }
+      for (i = 0; i < ex.length; i++) {
+        f = ex[i]; if (f === e || !byId[f.a] || !byId[f.b]) continue;
+        var fr = null;      // the part of the other exit that lies on this layer
+        if (same(f)) { if (layerOf(byId[f.a]) !== lyr) continue; }
+        else if (f.trail) { if (layerOf(byId[f.a]) !== lyr && layerOf(byId[f.b]) !== lyr) continue; }
+        else continue;
+        gf = exitGeom(byId[f.a], byId[f.b], f); if (f.trail && !same(f)) fr = trailRange(byId[f.a], f, gf, lyr);
+        q = fr ? pathNear(gf, p.x, p.y, fr[0], fr[1]) : pathNear(gf, p.x, p.y);
+        var shared = (f.a === e.a || f.a === e.b) ? byId[f.a] : (f.b === e.a || f.b === e.b) ? byId[f.b] : null;
+        if (shared) { dc = Math.hypot(p.x - shared.x, p.y - shared.y) - zRto(shared, p.x, p.y); if (dc < 90) continue; }
+        m = hw + exitWidthAt(gf, q.s) / 2 + 24 - q.d; if (m > 0) pen += m * m;
+      }
+    }
+    [pathPt(g, g.sA), pathPt(g, g.L - g.sB)].forEach(function (gp) {      // keep the point where a passage opens out of an area away from that area's stairways, so a stairway is only ever heard as its own two areas
+      for (var j = 0; j < ex.length; j++) { var st = ex[j]; if (st.x == null || st.trail || layerOf(byId[st.a]) !== layerOf(A) && layerOf(byId[st.b]) !== layerOf(A)) continue; var dd2 = Math.hypot(gp.x - st.x, gp.y - st.y); if (dd2 < 330) pen += (330 - dd2) * (330 - dd2); }
+    });
+    return pen;
+  }
+  ex.forEach(function (f) { if (fits(f) && (force || f.seed == null)) { f.seed = 0; f._fit = true; } });
+  for (pass = 0; pass < 2; pass++) ex.forEach(function (f) {
+    if (!f._fit) return;
+    var bestS = f.seed, bestP = 1e18, pen;
+    for (s = 0; s < 40; s++) { f.seed = s; pen = penalty(f) + s * 0.01; if (pen < bestP) { bestP = pen; bestS = s; } }
+    f.seed = bestS;
+  });
+  ex.forEach(function (f) { delete f._fit; if (f.trail && byId[f.a] && byId[f.b]) exitGeom(byId[f.a], byId[f.b], f); });      // and put each trail's meeting point where its path now says
+  return world;
+};
+DriftEngine.exitGeom = function (world, e) {
+  var A = null, B = null; world.zones.forEach(function (z) { if (z.id === e.a) A = z; if (z.id === e.b) B = z; });
+  return A && B ? exitGeom(A, B, e) : null;
+};
+DriftEngine.defaultExitWidth = function (id) { return [62, 70, 80, 96, 118, 140, 170, 200][Math.floor(hashStr(id + 'w') * 8)]; };
+DriftEngine.exitGeomZ = exitGeom; DriftEngine.trailRange = trailRange; DriftEngine.pathNear = pathNear; DriftEngine.pathPt = pathPt; DriftEngine.exitWidthAt = exitWidthAt;
 // Monster-Hunter-style world: every zone is an area with a few exits to the zones next to it. Inside an area you hear that zone;
 // near an exit a little of the zone beyond it leaks through, and in the passage between two zones you hear the two of them cross over.
 // A zone is never affected by a zone it has no exit to, however close it sits on the map.
@@ -72,7 +253,7 @@ function graphWeights(world, x, y, layer) {
   var zs = world.zones, n = zs.length, ex = world.exits || [], byId = {}, i, k, e, A, B;
   for (i = 0; i < n; i++) byId[zs[i].id] = i;
   var own = -1, br = 1e18;
-  for (i = 0; i < n; i++) { if (layerOf(zs[i]) !== layer) continue; var r = Math.hypot(x - zs[i].x, y - zs[i].y) / zrad(zs[i]); if (r < br) { br = r; own = i; } }
+  for (i = 0; i < n; i++) { if (layerOf(zs[i]) !== layer) continue; var r = Math.hypot(x - zs[i].x, y - zs[i].y) / zRto(zs[i], x, y); if (r < br) { br = r; own = i; } }
   if (own < 0) return null;
   // what you hear when you are in zone zi: that zone, plus a share of each zone it exits into that grows as you near the exit
   function vec(zi) {
@@ -83,8 +264,11 @@ function graphWeights(world, x, y, layer) {
       if (f.a === Z.id) oi = byId[f.b]; else if (f.b === Z.id) { if (f.oneWay) continue; oi = byId[f.a]; } else continue;   // a one-way exit only counts for the zone it leaves
       if (oi == null) continue;
       var O = zs[oi], gx, gy, c, sp;
-      if (layerOf(O) !== layerOf(Z)) { gx = f.x; gy = f.y; c = f.oneWay ? LEAK_C : LEAK_X; sp = LEAK_SPAN_X; }
-      else { var dx = O.x - Z.x, dy = O.y - Z.y, dd = Math.hypot(dx, dy) || 1; gx = Z.x + dx / dd * zrad(Z); gy = Z.y + dy / dd * zrad(Z); c = LEAK_C; sp = LEAK_SPAN; }
+      if (layerOf(O) !== layerOf(Z) && !f.trail) { gx = f.x; gy = f.y; c = f.oneWay ? LEAK_C : LEAK_X; sp = LEAK_SPAN_X; }
+      else {
+        var fg = exitGeom(zs[byId[f.a]], zs[byId[f.b]], f), gp = pathPt(fg, f.a === Z.id ? fg.sA : fg.L - fg.sB);   // the gate is where the passage leaves this zone's edge
+        gx = gp.x; gy = gp.y; c = LEAK_C; sp = Math.min(LEAK_SPAN, Math.hypot(gx - Z.x, gy - Z.y) * 0.92);   // the leak never reaches the zone's own centre, however short the edge is there
+      }
       var dg = Math.hypot(x - gx, y - gy) / sp;          // reaches LEAK_SPAN from the gate and not a step further
       if (dg < 1) { var lk = c * (1 - dg * dg) * (1 - dg * dg); v[oi] += lk; tot += lk; }
     }
@@ -92,17 +276,17 @@ function graphWeights(world, x, y, layer) {
     return v;
   }
   if (br > 1) {      // out in a passage between two zones: cross over from the sound of one to the sound of the other
-    var bd = 1e18, be = null, bt = 0;
+    var bd = 1e18, be = null, bq = null, bg = null;
     for (k = 0; k < ex.length; k++) {
       e = ex[k]; if (byId[e.a] == null || byId[e.b] == null) continue; A = zs[byId[e.a]]; B = zs[byId[e.b]];
-      if (layerOf(A) !== layer || layerOf(B) !== layer) continue;
-      var vx = B.x - A.x, vy = B.y - A.y, L2 = vx * vx + vy * vy; if (L2 < 1) continue;
-      var t = Math.max(0, Math.min(1, ((x - A.x) * vx + (y - A.y) * vy) / L2)), dp = Math.hypot(x - (A.x + vx * t), y - (A.y + vy * t));
-      if (dp < bd) { bd = dp; be = e; bt = t; }
+      var trail = e.trail && layerOf(A) !== layerOf(B);
+      if (!trail && (layerOf(A) !== layer || layerOf(B) !== layer)) continue;
+      if (trail && layerOf(A) !== layer && layerOf(B) !== layer) continue;
+      var g = exitGeom(A, B, e), rg = trail ? trailRange(A, e, g, layer) : null, q = rg ? pathNear(g, x, y, rg[0], rg[1]) : pathNear(g, x, y), edge = q.d - exitWidthAt(g, q.s) / 2;      // how far outside the passage's own edge; a trail only counts for its half on this layer
+      if (edge < bd) { bd = edge; be = e; bq = q; bg = g; }
     }
-    if (be && bd <= (be.w || 120) / 2 + 40) {
-      var ia = byId[be.a], ib = byId[be.b]; A = zs[ia]; B = zs[ib];
-      var D = Math.hypot(B.x - A.x, B.y - A.y), span = D - zrad(A) - zrad(B), u = span > 1 ? (bt * D - zrad(A)) / span : 0.5;
+    if (be && bd <= 40) {
+      var ia = byId[be.a], ib = byId[be.b], span = bg.L - bg.sA - bg.sB, u = span > 1 ? (bq.s - bg.sA) / span : 0.5;
       u = Math.max(0, Math.min(1, u));
       var s = u * u * (3 - 2 * u), va = vec(ia), vb = vec(ib), out = [];
       for (i = 0; i < n; i++) out.push(va[i] * (1 - s) + vb[i] * s);
@@ -748,7 +932,7 @@ function T_(bell, pluck, glass, breath, drop) { return { bell: bell, pluck: pluc
 
 DriftEngine.defaultWorld = function () {
   var world = {
-    key: 2, tau: 3, width: 3100, height: 1700,
+    key: 2, tau: 3, width: WORLD_W, height: WORLD_H,
     zones: [
       Z('village', 'Quiet Village', 1190, 830, '#e9b872', P_(0.50, 0.30, 0.30, 0.15, 0.20, 0.35, 0.10, 0.30, 0.00, 0.45, 1), T_(0.10, 0.45, 0.15, 0.30, 0.00), [
         ['Market Square', 155, -56, [A('wood', 0.12, 0.55), A('chime', 0.06, 0.7)], { density: 0.08 }],
@@ -853,6 +1037,7 @@ DriftEngine.defaultWorld = function () {
 
   // The map: every zone is an area with a few exits. Zones on the same layer are joined by a passage; zones on different layers by a stairway
   // or shaft where their areas overlap. No zone has more than three exits.
+  var SPREAD = 1.45, AREA_GROW = 1.12, X_SHIFT = 700, Y_SHIFT = 1660;      // the shifts just centre the same layout inside the larger border
   var POS = {
     village: [950, 790, 215], meadow: [650, 260, 205], lake: [1250, 260, 205], peaks: [2650, 560, 230],
     foothills: [370, 920, 205], 'cave-entrance': [240, 1460, 175], forest: [790, 1370, 205], marsh: [1390, 1440, 205],
@@ -863,32 +1048,61 @@ DriftEngine.defaultWorld = function () {
   var LAY = { peaks: 'summit', cave: 'depths', grotto: 'depths', crypts: 'depths', well: 'depths', sunken: 'depths', sunlit: 'depths', flooded: 'depths', cove: 'depths', city: 'depths', ocean: 'depths' };
   world.zones.forEach(function (z) {
     var p = POS[z.id], ox = z.x, oy = z.y;
-    z.layer = LAY[z.id] || 'surface'; z.x = p[0]; z.y = p[1]; z.rad = p[2];
-    z.subs.forEach(function (s) { s.x = Math.round(p[0] + (s.x - ox) * 0.62); s.y = Math.round(p[1] + (s.y - oy) * 0.62); s.core = 35; s.r = 90; });
+    var nx = Math.round(p[0] * SPREAD + X_SHIFT), ny = Math.round(p[1] * SPREAD + Y_SHIFT);      // the areas sit further apart, so the passages between them have room to wander
+    z.layer = LAY[z.id] || 'surface'; z.x = nx; z.y = ny; z.rad = Math.round(p[2] * AREA_GROW);
+    z.subs.forEach(function (s) { s.x = Math.round(nx + (s.x - ox) * 0.62); s.y = Math.round(ny + (s.y - oy) * 0.62); s.core = 35; s.r = 90; });
   });
   var byId = {}; world.zones.forEach(function (z) { byId[z.id] = z; });
-  function X(id, name, a, b, sx, sy, oneWay) {      // a stairway sits where the two areas overlap (sx, sy), by default halfway between their centres
+  function X(id, name, a, b, sx, sy, oneWay, style, trail) {      // a stairway sits where the two areas overlap (sx, sy), by default halfway between their centres
     var ex = { id: id, name: name, a: a, b: b, w: 120 };
-    if ((LAY[a] || 'surface') !== (LAY[b] || 'surface')) { ex.x = sx != null ? sx : Math.round((byId[a].x + byId[b].x) / 2); ex.y = sy != null ? sy : Math.round((byId[a].y + byId[b].y) / 2); }
+    if (trail) ex.trail = true;      // a path between two layers: half of it leaves each end, and the two halves meet where you pass across
+    if ((LAY[a] || 'surface') !== (LAY[b] || 'surface') && !trail) {
+      if (sx != null) {      // an explicit stair spot was given for the old layout: keep it the same fraction of the way between the two areas, and the same sideways offset
+        var oa = POS[a], ob = POS[b], odx = ob[0] - oa[0], ody = ob[1] - oa[1], ol2 = odx * odx + ody * ody || 1, tt = ((sx - oa[0]) * odx + (sy - oa[1]) * 0);
+        tt = ((sx - oa[0]) * odx + (sy - oa[1]) * ody) / ol2;
+        ex.x = Math.round(byId[a].x + (byId[b].x - byId[a].x) * tt + (sx - oa[0] - odx * tt));
+        ex.y = Math.round(byId[a].y + (byId[b].y - byId[a].y) * tt + (sy - oa[1] - ody * tt));
+      } else { ex.x = Math.round((byId[a].x + byId[b].x) / 2); ex.y = Math.round((byId[a].y + byId[b].y) / 2); }
+    }
+    else ex.w = DriftEngine.defaultExitWidth(id);      // some skinny, some stout
+    if (style != null) ex.style = style;      // a passage whose shape is chosen (5 = switchbacks)
     if (oneWay) ex.oneWay = true;     // you can only go from a to b
     return ex;
   }
   world.exits = [
     // the surface and the summit
     X('meadow-path', 'Meadow Path', 'village', 'meadow'), X('foothill-trail', 'Foothill Trail', 'village', 'foothills'), X('moor-road', 'Moor Road', 'village', 'moor'),
-    X('lakeside-track', 'Lakeside Track', 'meadow', 'lake'), X('frost-stair', 'Frost Stair', 'mtn', 'peaks'),
-    X('rockfall-pass', 'Rockfall Pass', 'foothills', 'cave-entrance'), X('pine-trail', 'Pine Trail', 'foothills', 'forest'),
+    X('lakeside-track', 'Lakeside Track', 'meadow', 'lake'), X('frost-trail', 'Frost Trail', 'mtn', 'peaks', null, null, false, 3, true),
+    X('rockfall-pass', 'Rockfall Pass', 'foothills', 'cave-entrance', null, null, false, 1), X('pine-trail', 'Pine Trail', 'foothills', 'forest'),
     X('boardwalk', 'Boardwalk', 'forest', 'marsh'), X('causeway', 'Causeway', 'marsh', 'ruins'), X('salt-road', 'Salt Road', 'ruins', 'shore'),
-    X('dune-pass', 'Dune Pass', 'shore', 'dune'), X('sand-track', 'Sand Track', 'dune', 'moor'), X('snowline-track', 'Snowline Track', 'dune', 'mtn'), X('fishing-pier', 'Fishing Pier', 'shore', 'sea'),
+    X('dune-pass', 'Dune Pass', 'shore', 'dune'), X('sand-track', 'Sand Track', 'dune', 'moor'), X('snowline-track', 'Snowline Track', 'dune', 'mtn', null, null, false, 5), X('fishing-pier', 'Fishing Pier', 'shore', 'sea', null, null, false, 3),
     // the depths
-    X('cave-mouth', 'Cave Mouth', 'cave-entrance', 'cave', 345, 1430), X('long-tunnel', 'Long Tunnel', 'cave', 'grotto'),
+    X('cave-mouth', 'Cave Mouth', 'cave-entrance', 'cave', null, null, false, 3, true), X('long-tunnel', 'Long Tunnel', 'cave', 'grotto'),
     X('ossuary-passage', 'Ossuary Passage', 'cave', 'crypts'), X('weeping-passage', 'Weeping Passage', 'crypts', 'well'),
     X('old-well', 'Old Well', 'village', 'well', 895, 886, true),        // a drop from the village: there is no way back up
     X('drowned-steps', 'Drowned Steps', 'well', 'sunken'), X('prism-passage', 'Prism Passage', 'grotto', 'sunlit'), X('lightfall-run', 'Lightfall Run', 'sunlit', 'sunken'),
     X('silt-channel', 'Silt Channel', 'sunken', 'flooded'), X('tidewater-passage', 'Tidewater Passage', 'flooded', 'cove'),
     X('pearl-passage', 'Pearl Passage', 'cove', 'city'), X('abyss-gate', 'Abyss Gate', 'city', 'ocean'),
-    X('surfacing-current', 'Surfacing Current', 'ocean', 'sea', 2640, 930)
+    X('surfacing-current', 'Surfacing Current', 'ocean', 'sea', null, null, false, 4, true)
   ];
+  (function () {      // the Mountain Entrance sits north of Moonlit Lake, with the Frozen Peaks tucked just beside it; Snowline Track switches back between it and the Dune Sea
+    var m = byId.mtn, pk = byId.peaks, lk = byId.lake, dx, dy;
+    dx = lk.x - m.x; dy = lk.y - 760 - m.y; m.x += dx; m.y += dy; m.subs.forEach(function (s) { s.x += dx; s.y += dy; });
+    dx = m.x - 170 - pk.x; dy = m.y - 230 - pk.y; pk.x += dx; pk.y += dy; pk.subs.forEach(function (s) { s.x += dx; s.y += dy; });
+    world.exits.forEach(function (x) { if (x.id === 'snowline-track') x.w = 66; if (x.id === 'frost-trail') x.w = 110; if (x.id === 'cave-mouth') x.w = 96; if (x.id === 'surfacing-current') x.w = 80; });
+  })();
+  DriftEngine.prevLayout = {}; world.zones.forEach(function (z) { DriftEngine.prevLayout[z.id] = [z.x, z.y]; });      // where every area sat before the layer trails (older saved worlds are recognised by it)
+  (function () {      // the three ways between layers are trails, each with half a path off the surface area and half off the area on the other layer; the halves need open ground between the two areas
+    function put(z, x, y) { var dx = x - z.x, dy = y - z.y; z.x = x; z.y = y; z.subs.forEach(function (s) { s.x += dx; s.y += dy; }); }
+    var m = byId.mtn;
+    put(byId.peaks, m.x + 900, m.y - 800);
+    put(byId['cave-entrance'], 260, 4300);
+    put(byId.sea, 5300, 1900);
+    put(byId.ocean, 5350, 3150);
+  })();
+  DriftEngine.oldLayout = POS;
+  DriftEngine.fitShapes(world, true);
+  DriftEngine.fitPaths(world, true);
   return world;
 };
 
