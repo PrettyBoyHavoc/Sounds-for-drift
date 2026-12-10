@@ -1,0 +1,65 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'app.drift.ambient'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+
+    defaultConfig {
+        applicationId 'app.drift.ambient'
+        minSdk 26
+        targetSdk 34
+        // every GitHub build gets a higher number than the last, so a new APK installs over the old one
+        versionCode (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+        versionName '1.0.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '0')
+
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake { arguments '-DANDROID_STL=c++_shared' }
+        }
+    }
+
+    // One fixed key for every build, so a new APK updates the installed app without wiping its saved world.
+    // This key is for sideloading only: a Play Store release should use its own key.
+    signingConfigs {
+        sideload {
+            storeFile file('../signing/drift-sideload.jks')
+            storePassword 'driftsideload'
+            keyAlias 'drift'
+            keyPassword 'driftsideload'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.sideload
+            minifyEnabled false
+        }
+        debug {
+            signingConfig signingConfigs.sideload
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+    buildFeatures { prefab true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+    implementation 'com.google.oboe:oboe:1.9.0'
+}

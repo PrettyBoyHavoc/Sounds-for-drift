@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drift</title>
+<meta name="claude:search" content="Drift is a procedural ambient music generator for a game world. You drag a listener around a map of twenty-four linked places such as a village, a cave entrance, a sunken city and a deep ocean, and the music never switches tracks: key colour, harmony, brightness, space and the notes themselves blend smoothly with where you stand. Each place has three sub-areas that share its sound but add their own little sounds such as drips, bird chirps, far-off bells and wind gusts. It has an auto-tour, a zone and sub-area editor and export of the world and engine for use in a game. Dark night-chart look; also known as location-based adaptive music or a morphing ambient soundscape. The world has three stacked layers, summit, surface and depths (caves, ruins and the deep sea), like a Monster Hunter map: every zone has one to three exits, and you only hear the zones you can exit into. Each zone and sub-area is colour-coded on the map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<style>
+/* Plan: a night chart. One narrow column; the map is the hero, instrument panels sit beneath it.
+   Colour comes from the zones themselves; chrome stays quiet ink and one warm gold for actions. */
+:root{
+  --bg:#090e1a; --panel:#101828; --panel2:#0d1422; --line:#233250; --ink:#e8edf7; --mute:#8e9cb9; --gold:#f0c987; --goldink:#1b1306; --warn:#ff9a88;
+  --serif:'Instrument Serif',Georgia,'Times New Roman',serif;
+  --sans:'IBM Plex Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-text-size-adjust:100%}
+body{min-height:100%;line-height:1.45;font-variant-numeric:tabular-nums}
+main{max-width:560px;margin:0 auto;padding:18px 16px 56px;display:flex;flex-direction:column;gap:16px}
+h1,h2,h3,p{margin:0}
+h1{font-family:var(--serif);font-weight:400;font-size:52px;line-height:.95;letter-spacing:-.01em}
+.eyebrow{font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--mute)}
+.lede{color:var(--mute);font-size:15px;max-width:34ch;text-wrap:balance}
+header{display:flex;flex-direction:column;gap:8px}
+:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <p class="eyebrow">Location-driven ambient · C++ engine</p>
+  <h1>Drift</h1>
+  <p class="lede">Walk a big map. The music never switches tracks. It slides from place to place, and every corner adds small sounds of its own.</p>
+</header>
+
+<section aria-label="World map">
+<style>
+.mapwrap{position:relative;border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#0a1020}
+#map{display:block;width:100%;aspect-ratio:10/9;touch-action:none;cursor:crosshair}
+.here{margin-top:12px}
+.mapov{position:absolute;left:0;right:0;display:flex;gap:8px;padding:8px;pointer-events:none}
+.mapov>*{pointer-events:auto}
+.mapov-top{top:0;align-items:flex-start;justify-content:flex-end}
+.ov-slot{flex:1;min-width:0;pointer-events:none}
+.ov-slot>*{pointer-events:auto}
+.mapov-bot{position:static;padding:8px;border-top:1px solid var(--line);background:var(--panel2)}
+.mapbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:100%;border-radius:12px}
+.ovbtn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:6px 11px;font-size:13px;line-height:1;border-radius:10px;background:rgba(16,24,40,.88);border:1px solid var(--line);color:var(--ink);flex:0 0 auto}
+.ovbtn.sq{min-width:40px;padding:6px}
+.ovbtn.sm{min-height:34px;min-width:34px;font-size:18px}
+.ovbtn[aria-pressed="true"]{background:#2a2412;border-color:var(--gold);color:var(--gold)}
+.ovbtn.sq[aria-pressed="true"]{background:rgba(16,24,40,.88);border-color:var(--line);color:var(--ink)}
+.zoomrow{display:flex;align-items:center;gap:4px;flex:1 1 150px;min-width:140px}
+.zoomrow input[type=range]{flex:1;min-width:0;height:34px}
+.maphud{display:none;top:64px;right:auto;pointer-events:none}
+.maphud>*{pointer-events:none}
+.mapwrap.fs{position:fixed;left:0;top:0;right:0;bottom:0;width:100vw;height:100vh;height:100dvh;z-index:2147483000;border:0;border-radius:0}
+.mapwrap.fs #map{position:absolute;left:0;top:0;width:100%;height:100%;aspect-ratio:auto}
+.mapwrap.fs .mapov-top{padding-top:max(8px,env(safe-area-inset-top));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
+.mapwrap.fs .mapov-bot{position:absolute;left:0;right:0;bottom:0;border-top:0;background:transparent;padding-bottom:max(8px,env(safe-area-inset-bottom));padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
+.mapwrap.fs .mapbar{padding:5px;background:rgba(8,12,22,.74);border:1px solid var(--line);-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
+.mapwrap.fs .maphud{display:block;top:calc(60px + env(safe-area-inset-top));left:max(8px,env(safe-area-inset-left))}
+.mapwrap.fs .layer-tabs{margin:0;gap:6px}
+.mapwrap.fs .layer-tabs button{min-height:40px;padding:6px;background:rgba(16,24,40,.88)}
+.mapwrap.fs .here{margin:0;padding:7px 12px;border-radius:10px;background:rgba(8,12,22,.6);max-width:min(78vw,420px)}
+.mapwrap.fs .here-name{font-size:24px}
+.mapwrap.fs .here-sub{font-size:13px;margin-top:4px;min-height:0}
+.mapwrap.fs .here-mix{font-size:12px;min-height:0}
+html.fslock,html.fslock body{overflow:hidden}
+.here-layer{font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:500;margin-bottom:5px;min-height:15px}
+.layer-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px}
+.layer-tabs button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:8px 6px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:0 0 auto}
+.here-name{font-family:var(--serif);font-size:34px;line-height:1}
+.here-sub{font-size:15px;color:var(--gold);margin-top:7px;min-height:21px}
+.here-mix{font-size:13px;color:var(--mute);margin-top:3px;min-height:19px}
+.cap{font-size:12.5px;color:var(--mute);margin-top:10px}
+</style>
+<div class="layer-tabs" id="layerTabs" role="group" aria-label="Layer. Tap one to walk to the nearest zone on it."></div>
+<div class="mapwrap" id="mapWrap">
+  <canvas id="map" role="img" aria-label="Map of the world. Drag anywhere to move the listener. In free look, drag to look around and tap to move the listener."></canvas>
+  <div class="mapov mapov-top"><div class="ov-slot" id="slotTabs"></div><button type="button" class="ovbtn sq" id="fsBtn" aria-pressed="false" aria-label="Fullscreen map" title="Fullscreen"></button></div>
+  <div class="mapov maphud" id="slotHere"></div>
+  <div class="mapov mapov-bot">
+    <div class="mapbar" role="group" aria-label="Map view">
+      <button type="button" class="ovbtn" id="freeBtn" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>Free look</button>
+      <button type="button" class="ovbtn" id="lockBtn" aria-pressed="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>Lock to audio</button>
+      <div class="zoomrow"><button type="button" class="ovbtn sq sm" id="zoomOut" aria-label="Zoom out">&minus;</button><input id="zoomRange" type="range" min="0" max="1000" step="1" value="484" aria-label="Zoom"><button type="button" class="ovbtn sq sm" id="zoomIn" aria-label="Zoom in">+</button></div>
+    </div>
+  </div>
+</div>
+<div class="here" id="hereBlock" aria-live="off"><div class="here-layer" id="hereLayer"></div><div class="here-name" id="hereName">Quiet Village</div><div class="here-sub" id="hereSub"></div><div class="here-mix" id="hereMix"></div></div>
+<p class="cap">Drag on the map to walk. The buttons on the map go fullscreen, zoom, and switch between Free look (drag to look around, even while the auto-tour plays) and Lock to audio (the view follows the sound again). Every zone has its own colour and each sub-area inside it a lighter colour of its own. Every zone is its own area and you can only walk between areas through the exits (white arrows) and, between layers, the round stairway icons. A one-way exit, like the well in the village, only goes one way. You hear the zone you are in, and near an exit a little of the zone beyond it; zones you cannot exit into never affect each other, however close they look. A small flash on a sub-area means one of its little sounds just played.</p>
+</section>
+
+<section aria-label="Playback">
+<style>
+.ctl{display:flex;flex-direction:column;gap:10px}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 14px;min-height:46px;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button:active{transform:translateY(1px)}
+button.primary{background:var(--gold);color:var(--goldink);border-color:var(--gold);font-weight:600;font-size:17px;min-height:54px}
+button.chip[aria-pressed="true"]{background:#2a2412;border-color:var(--gold);color:var(--gold)}
+button.danger{border-color:#5b2f2f;color:var(--warn)}
+button.small{min-height:38px;padding:6px 12px;font-size:13px;flex:0 0 auto}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end}
+.row>*{flex:1 1 140px}
+.field{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--mute);letter-spacing:.04em}
+select,input[type=text]{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:46px;width:100%}
+input[type=range]{width:100%;height:30px;margin:0;background:transparent;accent-color:var(--gold)}
+.status{font-size:12.5px;color:var(--mute);min-height:18px}
+.chips{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button:disabled{opacity:.45;cursor:default}
+</style>
+<div class="ctl">
+  <button id="go" class="primary" type="button">Enter the world</button>
+  <div class="chips">
+    <button id="tourBtn" class="chip" type="button" aria-pressed="false">Auto-tour</button>
+    <button id="viewBtn" class="chip" type="button" aria-pressed="false">Whole map</button>
+    <button id="bakeBtn" hidden class="chip" type="button" aria-pressed="false">Baked sound</button>
+    <button id="rateBtn" hidden class="chip" type="button" aria-pressed="false">Phone-rate audio</button>
+    <button id="liteBtn" hidden class="chip" type="button" aria-pressed="true">Lite mode</button>
+  </div>
+  <div class="row">
+    <label class="field" for="speed">Pace
+      <select id="speed"><option value="stroll" selected>Stroll</option><option value="walk">Walk</option><option value="run">Run</option><option value="warp">Warp (instant)</option></select>
+    </label>
+    <label class="field" for="tourMode">Tour visits
+      <select id="tourMode"><option value="subs" selected>Every sub-area</option><option value="zones">Zone centres</option></select>
+    </label>
+    <label class="field" for="vol" style="flex-basis:100%">Volume<input id="vol" type="range" min="0" max="1" step="0.01" value="0.7"></label>
+  </div>
+  <p class="status" id="status" role="status">Tap Enter the world to start. The sound is made by a C++ engine compiled to WebAssembly. Under the map, a counter shows late audio callbacks and how much of the audio budget the engine uses.</p>
+  <p class="status" id="drops" aria-live="off"></p>
+  <div class="row"><button id="sDrops" type="button">Save dropout log</button><button id="cDrops" type="button">Copy dropout log</button></div>
+</div>
+</section>
+
+<section class="panel" aria-label="Layers">
+<style>
+#stack{display:block;width:100%;aspect-ratio:100/93;touch-action:manipulation;cursor:pointer}
+.lg-h{font-size:11.5px;letter-spacing:.14em;text-transform:uppercase;font-weight:500;margin:16px 0 8px}
+.lg-h:first-child{margin-top:0}
+.lg-z{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.lg-subs{display:flex;flex-wrap:wrap;gap:6px;padding-left:14px}
+.lg-btn{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:5px 11px;font-size:13px;border-radius:999px;background:var(--panel2)}
+.lg-btn.zone{align-self:flex-start;font-size:14.5px;font-weight:500;min-height:40px}
+.lg-btn .sw{width:14px;height:14px;border-radius:4px;display:inline-block;flex:0 0 auto;border:1px solid rgba(255,255,255,.35)}
+.lg-btn.lgsub .sw{border-radius:50%}
+.lg-p{margin-top:2px;padding-left:0}
+.lg-in{display:inline-flex;align-items:center;min-height:30px;padding:3px 4px;font-size:12.5px;color:var(--mute);font-style:italic}
+</style>
+  <h2>The layers</h2>
+  <canvas id="stack" role="img" aria-label="The three layers stacked: summit on top, surface in the middle, depths at the bottom, joined by stairways between the zones that have one."></canvas>
+  <p class="note" style="margin-top:8px">Top to bottom: the mountain, the open land, then the caves, ruins and deep sea. White lines are the stairways between zones on different layers; the village well is a one-way drop. Tap a layer, or any spot on one, to walk there.</p>
+</section>
+
+<details class="panel" id="keyPanel">
+  <summary>Map key</summary>
+  <p class="note" style="margin-bottom:10px">Square swatches are zones, round ones are the sub-areas inside them, and the arrows list each zone's exits. Tap one to walk there through the exits on the way.</p>
+  <div id="legend"></div>
+</details>
+
+<section class="panel" aria-label="Sound at this spot">
+<style>
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 14px 16px}
+.panel>h2,summary{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--mute);font-weight:500}
+.panel>h2{margin-bottom:12px}
+details.panel>summary{cursor:pointer;min-height:30px;display:flex;align-items:center;list-style:none}
+details.panel>summary::-webkit-details-marker{display:none}
+details.panel>summary::after{content:"+";margin-left:auto;font-size:18px;color:var(--gold)}
+details.panel[open]>summary::after{content:"\2212"}
+details.panel[open]>summary{margin-bottom:12px}
+.bars{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
+.bar{display:flex;flex-direction:column;gap:5px;min-width:0}
+.bar .l{display:flex;justify-content:space-between;font-size:12.5px;color:#c3cde0}
+.bar .l b{font-weight:500;color:var(--mute)}
+.track{height:6px;border-radius:3px;background:#1a2540;overflow:hidden}
+.fill{height:100%;width:0;border-radius:3px;background:var(--gold);transition:width .25s linear}
+.sub{font-size:11.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);margin:16px 0 8px}
+.mixrow{display:flex;flex-direction:column;gap:9px;min-height:40px}
+.mixrow .bar .fill{background:#7fb5ff}
+.harm{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:#dfe6f4}
+.harm span b{color:var(--mute);font-weight:400;font-size:12px;display:block;letter-spacing:.06em}
+.zb .fill{transition:none}
+.snd{font-size:11.5px;color:var(--mute);margin-top:-1px}
+</style>
+  <h2>Sound at this spot</h2>
+  <div class="mixrow" id="zbars"></div>
+  <p class="sub">Little sounds here</p>
+  <div class="mixrow" id="sbars"></div>
+  <p class="note" id="sNone" style="display:none">Between sub-areas, so none right now. Walk into a gold name.</p>
+  <p class="sub">What is playing</p>
+  <div class="bars" id="pbars"></div>
+  <p class="sub">Harmony</p>
+  <div class="harm"><span><b>Key</b><i id="hKey" style="font-style:normal">D</i></span><span><b>Mode</b><i id="hMode" style="font-style:normal">Ionian</i></span><span><b>Chord</b><i id="hChord" style="font-style:normal">I</i></span></div>
+  <p class="sub">Sound mix of the notes</p>
+  <div class="bars" id="tbars"></div>
+</section>
+
+<details class="panel" id="editor">
+<style>
+.ed{display:flex;flex-direction:column;gap:12px}
+.sl{display:flex;flex-direction:column;gap:2px}
+.sl .l{display:flex;justify-content:space-between;font-size:13px;color:#c3cde0}
+.sl .l b{font-weight:500;color:var(--mute)}
+.check{display:flex;align-items:center;gap:10px;font-size:14px;min-height:44px}
+.check input{width:22px;height:22px;accent-color:var(--gold)}
+.note{font-size:12.5px;color:var(--mute)}
+.acc{border:1px solid var(--line);border-radius:10px;padding:10px 10px 6px;display:flex;flex-direction:column;gap:6px;background:var(--panel2)}
+.acc-h{display:flex;gap:8px;align-items:center}
+.acc-h select{flex:1;min-width:0}
+</style>
+  <summary>Edit zones and sub-areas</summary>
+  <div class="ed">
+    <label class="field" for="zsel">Zone<select id="zsel"></select></label>
+    <label class="check" for="dragz"><input id="dragz" type="checkbox"> Move zones and sub-areas by dragging them on the map</label>
+    <label class="field" for="zname">Name<input id="zname" type="text" maxlength="40"></label>
+    <label class="field" for="zlayer">Layer<select id="zlayer"></select></label>
+    <div id="zsliders" class="ed"></div>
+    <div class="row">
+      <button id="zadd" type="button">Add a zone here</button>
+      <button id="zdel" type="button" class="danger">Delete this zone</button>
+    </div>
+    <p class="sub" style="margin-top:6px">Sub-areas of this zone</p>
+    <label class="field" for="subsel">Sub-area<select id="subsel"></select></label>
+    <label class="field" for="subname">Name<input id="subname" type="text" maxlength="40"></label>
+    <div id="subsliders" class="ed"></div>
+    <p class="sub" style="margin:6px 0 0">Little sounds in this sub-area</p>
+    <div id="acclist" class="ed"></div>
+    <button id="accadd" type="button">Add a little sound</button>
+    <div class="row">
+      <button id="subadd" type="button">Add a sub-area here</button>
+      <button id="subdel" type="button" class="danger">Delete this sub-area</button>
+    </div>
+    <p class="note">The zone character sliders shape the live synth.</p>
+    <p class="note">Zones belong to one layer: the Summit, Surface or Depths. Each zone can have one to three two-way exits (plus any one-way drops), and only zones joined by an exit affect each other; a one-way exit is heard from the side you leave by, not the side you arrive on. With Move by dragging on, the stairway icons can be dragged too. Dragging a zone carries its sub-areas with it. New zones and sub-areas start where you are standing. Changes apply instantly and are kept in this browser.</p>
+  </div>
+</details>
+
+<details class="panel" id="settings">
+  <summary>World settings</summary>
+  <div class="ed">
+    <label class="field" for="key">Key<select id="key"></select></label>
+    <div id="ssliders" class="ed"></div>
+    <button id="wreset" type="button" class="danger">Reset the world to the example</button>
+  </div>
+</details>
+
+<details class="panel" id="game">
+<style>
+pre{margin:0;padding:12px;border-radius:10px;background:#0a1120;border:1px solid var(--line);color:#cfe0ff;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-x:auto;white-space:pre}
+</style>
+  <summary>Use it in a game</summary>
+  <div class="ed">
+    <p class="note">Your game only needs to tell the engine where the player is. Everything else, including the blending, is handled inside it.</p>
+<pre>const eng = new DriftEngine(world);
+await eng.start();      // on first tap
+eng.setPosition(x, y);  // each frame</pre>
+    <div class="row">
+      <button id="cWorld" type="button">Copy world JSON</button>
+      <button id="sWorld" type="button">Save world file</button>
+    </div>
+    <div class="row">
+      <button id="sEngine" type="button">Save conductor file</button>
+      <button id="sCpp" type="button">Save C++ engine source</button>
+      <button id="cSpot" type="button">Copy this spot</button>
+    </div>
+    <p class="note">The sound engine is C++ (drift-engine.cpp, the part an Android app will reuse as it is). The conductor is JavaScript that decides what plays and when. Both save as .txt files because that is the type this page can save: rename them to drift-engine.cpp and drift-conductor.js. Copy this spot gives the exact position, blend and settings, handy for saying where something sounds wrong.</p>
+  </div>
+</details>
+</main>
+
+<div id="sheet" class="sheet" hidden>
+<style>
+.sheet{position:fixed;inset:0;background:rgba(4,7,14,.82);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
+.sheet[hidden]{display:none}
+.sheet-in{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.sheet-in h3{font-family:var(--serif);font-weight:400;font-size:26px}
+.sheet-in textarea{width:100%;height:42vh;background:#0a1120;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace}
+</style>
+  <div class="sheet-in" role="dialog" aria-modal="true" aria-labelledby="sheetT">
+    <h3 id="sheetT">Copy</h3>
+    <p class="note">This browser blocked one-tap copy. Press and hold in the box, choose Select all, then Copy.</p>
+    <textarea id="sheetTa" readonly></textarea>
+    <button id="sheetX" type="button" class="primary">Close</button>
+  </div>
+</div>
+
+<!--ENGINE-->
+<!--BANK-->
+<!--UI-->
+</body>
+</html>

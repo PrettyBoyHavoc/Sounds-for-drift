@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="drift_bg">#090E1A</color>
+    <style name="AppTheme" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/drift_bg</item>
+        <item name="android:statusBarColor">@color/drift_bg</item>
+        <item name="android:navigationBarColor">@color/drift_bg</item>
+    </style>
+</resources>
